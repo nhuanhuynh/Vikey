@@ -14,3 +14,7 @@ inline bool surroundingClampNeeded(const char* sessionType, const char* desktop)
     bool notGnome = desktop && *desktop && !strstr(desktop, "GNOME");
     return !notWayland && !notGnome;
 }
+inline bool isWaylandSession(const char* sessionType, const char* waylandDisplay) {
+    if (sessionType && *sessionType) return strcmp(sessionType, "x11") != 0;
+    return waylandDisplay && *waylandDisplay;
+}

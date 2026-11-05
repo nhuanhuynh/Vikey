@@ -53,10 +53,13 @@ static std::string utf8(const std::u32string& w) { std::string o; for (char32_t 
 // one that never does uses pre-edit.
 static bool _surroundingSeen = false;      // the focused app has sent its surrounding text since focus_in
 static int _reportedCursor = -1;           // where it last said the cursor is (-1: not since focus_in)
+static int _typedSinceFocus = 0;           // characters typed / committed since focus_in (tracks cursor advance)
 static const bool _clampDeletes = surroundingClampNeeded(getenv("XDG_SESSION_TYPE"), getenv("XDG_CURRENT_DESKTOP"));   // GNOME Wayland (#32)
+static const bool _isWayland = isWaylandSession(getenv("XDG_SESSION_TYPE"), getenv("WAYLAND_DISPLAY"));
 static std::u32string _pre;                // pre-edit text not committed yet
 static bool preeditMode() {
     if (!_active || !(_active->caps & IBUS_CAP_PREEDIT_TEXT)) return false;
+    if (_isWayland) return true;
     return !(_active->caps & IBUS_CAP_SURROUNDING_TEXT) || !_surroundingSeen;
 }
 static void showPre() {
@@ -66,7 +69,13 @@ static void showPre() {
     // COMMIT: if the app resets or loses the focus, it keeps the pre-edit text as typed
     ibus_engine_update_preedit_text_with_mode(IBUS_ENGINE(_active), t, (guint)_pre.size(), !_pre.empty(), IBUS_ENGINE_PREEDIT_COMMIT);
 }
-static void commitRaw(const std::u32string& t) { if (_active && !t.empty()) ibus_engine_commit_text(IBUS_ENGINE(_active), ibus_text_new_from_string(utf8(t).c_str())); }
+static void commitRaw(const std::u32string& t) {
+    if (_active && !t.empty()) {
+        ibus_engine_commit_text(IBUS_ENGINE(_active), ibus_text_new_from_string(utf8(t).c_str()));
+        _typedSinceFocus += (int)t.size();
+        if (_reportedCursor >= 0) _reportedCursor += (int)t.size();
+    }
+}
 static void flushPre() {
     if (_pre.empty()) return;
     std::u32string t = _pre; _pre.clear(); commitRaw(t); showPre();   // commit, then clear: IBus Wayland sends each as its own update, and Chromium keeps a pre-edit cleared before the commit, so the text came twice (#35)
@@ -83,8 +92,23 @@ static void outBackspaces(int n) {
         int k = std::min<int>(n, (int)_pre.size()); _pre.erase(_pre.size() - k); n -= k; showPre();
         if (n <= 0) return;   // more than the pre-edit holds: the app has to delete committed text (rare; best effort below)
     }
-    if (_active->caps & IBUS_CAP_SURROUNDING_TEXT) { if (_clampDeletes) n = surroundingDeleteCount(n, _reportedCursor); if (n > 0) ibus_engine_delete_surrounding_text(IBUS_ENGINE(_active), -n, n); }   // the app's last report, not IBus's copy: that one drops by our deletes, skips our commits and outlives focus_in
-    else for (int i = 0; i < n; i++) { ibus_engine_forward_key_event(IBUS_ENGINE(_active), IBUS_KEY_BackSpace, 14, 0); ibus_engine_forward_key_event(IBUS_ENGINE(_active), IBUS_KEY_BackSpace, 14, IBUS_RELEASE_MASK); }
+    if (_active->caps & IBUS_CAP_SURROUNDING_TEXT) {
+        int cursor = _reportedCursor >= 0 ? _reportedCursor : _typedSinceFocus;
+        if (_clampDeletes) n = surroundingDeleteCount(n, cursor);
+        if (n > 0) {
+            ibus_engine_delete_surrounding_text(IBUS_ENGINE(_active), -n, n);
+            _typedSinceFocus = std::max(0, _typedSinceFocus - n);
+            if (_reportedCursor >= 0) _reportedCursor = std::max(0, _reportedCursor - n);
+        }
+    }
+    else {
+        for (int i = 0; i < n; i++) {
+            ibus_engine_forward_key_event(IBUS_ENGINE(_active), IBUS_KEY_BackSpace, 14, 0);
+            ibus_engine_forward_key_event(IBUS_ENGINE(_active), IBUS_KEY_BackSpace, 14, IBUS_RELEASE_MASK);
+        }
+        _typedSinceFocus = std::max(0, _typedSinceFocus - n);
+        if (_reportedCursor >= 0) _reportedCursor = std::max(0, _reportedCursor - n);
+    }
 }
 static void outText(const std::u32string& t) {
     if (!_active) return;
@@ -236,18 +260,29 @@ static gboolean vikey_process_key_event(IBusEngine* engine, guint keyval, guint 
     _keyval = _keyHw = 0;
     updateLangProp(e);
     _lastOutputUs = g_get_monotonic_time();
-    if (!consumed && preeditMode()) {   // the key goes to the app: in pre-edit mode, type it ourselves, after the pre-edit
-        if (!(flags & (core::F_CONTROL | core::F_ALT | core::F_WIN))) {
-            if (keyval == IBUS_KEY_BackSpace && !_pre.empty()) { _pre.pop_back(); showPre(); return TRUE; }
+    if (!consumed) {
+        if (preeditMode()) {   // the key goes to the app: in pre-edit mode, type it ourselves, after the pre-edit
+            if (!(flags & (core::F_CONTROL | core::F_ALT | core::F_WIN))) {
+                if (keyval == IBUS_KEY_BackSpace && !_pre.empty()) { _pre.pop_back(); showPre(); return TRUE; }
+                gunichar ch = ibus_keyval_to_unicode(keyval);
+                if (ch >= 0x20 && ch != 0x7F && keyval != IBUS_KEY_Return && keyval != IBUS_KEY_KP_Enter && keyval != IBUS_KEY_Tab) { _pre += (char32_t)ch; trimPre(); showPre(); return TRUE; }
+            }
+            flushPre();   // Enter, Tab, Backspace with nothing pending, arrows, shortcuts: the app gets the text first
+        } else {
             gunichar ch = ibus_keyval_to_unicode(keyval);
-            if (ch >= 0x20 && ch != 0x7F && keyval != IBUS_KEY_Return && keyval != IBUS_KEY_KP_Enter && keyval != IBUS_KEY_Tab) { _pre += (char32_t)ch; trimPre(); showPre(); return TRUE; }
+            if (ch >= 0x20 && ch != 0x7F && !(flags & (core::F_CONTROL | core::F_ALT | core::F_WIN))) {
+                _typedSinceFocus++;
+                if (_reportedCursor >= 0) _reportedCursor++;
+            } else if (keyval == IBUS_KEY_BackSpace) {
+                if (_typedSinceFocus > 0) _typedSinceFocus--;
+                if (_reportedCursor > 0) _reportedCursor--;
+            }
         }
-        flushPre();   // Enter, Tab, Backspace with nothing pending, arrows, shortcuts: the app gets the text first
     }
     return consumed ? TRUE : FALSE;
 }
 static void vikey_focus_in(IBusEngine* engine) {
-    VikeyEngine* e = (VikeyEngine*)engine; _active = e; _surroundingSeen = false; _reportedCursor = -1; _pre.clear();
+    VikeyEngine* e = (VikeyEngine*)engine; _active = e; _surroundingSeen = false; _reportedCursor = -1; _typedSinceFocus = 0; _pre.clear();
     ibus_engine_get_surrounding_text(engine, nullptr, nullptr, nullptr);   // asks this field to send its text (apps that can, do)
     ibus_engine_register_properties(engine, e->props);
     e->shown = 0;   // the panel took the list again: send everything once
@@ -258,7 +293,12 @@ static void vikey_focus_in(IBusEngine* engine) {
     commitPendingEmoji();
 }
 static void vikey_focus_out(IBusEngine* engine) { _pre.clear(); core::click(); if (_active == (VikeyEngine*)engine) _active = nullptr; }   // the app keeps the pre-edit (COMMIT mode)
-static void vikey_reset(IBusEngine* engine) { if (!_pre.empty()) { _pre.clear(); core::click(); return; } if (g_get_monotonic_time() - _lastOutputUs < 300000) return; core::click(); }   // a reset with pre-edit: the app kept it (COMMIT mode) and the cursor moved   // a reset caused by our own key/commit is not a click
+static void vikey_reset(IBusEngine* engine) {
+    if (!_pre.empty()) { _pre.clear(); core::click(); return; }
+    if (g_get_monotonic_time() - _lastOutputUs < 300000) return;
+    _typedSinceFocus = 0;
+    core::click();
+}
 static void vikey_enable(IBusEngine* engine) { VikeyEngine* e = (VikeyEngine*)engine; e->enabled = TRUE; ibus_engine_get_surrounding_text(engine, nullptr, nullptr, nullptr); }
 static void vikey_disable(IBusEngine* engine) { ((VikeyEngine*)engine)->enabled = FALSE; core::flushTypingLog(); }
 static void vikey_set_capabilities(IBusEngine* engine, guint caps) { ((VikeyEngine*)engine)->caps = caps; }

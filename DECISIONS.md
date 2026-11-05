@@ -265,6 +265,8 @@ Tony rejected a first version that guessed from suffixes (any listed word + -s, 
 
 **Decision.** Apps that send their surrounding text after they get the focus keep the direct mode (text typed straight in, as on macOS and Windows). Apps that never do get pre-edit: the current word and the two before it (what auto switch may still rewrite) are shown underlined until they are final. Everything is committed before any key that goes to the app (Enter, Tab, arrows, shortcuts).
 
+**Follow-up (2026-11-05):** On Wayland, the desktop relays `set_surrounding_text` for every app on focus, which made `_surroundingSeen` always true and falsely forced direct mode on all apps. On GNOME Wayland, clamping deletes against an un-updated `_reportedCursor` (0) dropped all deletions, duplicating words (`sưaửa lôiỗi vikey bị lăặp tủửừ`); on other Wayland compositors, Chromium/VS Code dropped `delete_surrounding_text`. On Wayland sessions (`isWaylandSession`), any app supporting `IBUS_CAP_PREEDIT_TEXT` uses pre-edit mode, while direct mode accurately tracks cursor movement and typing advances.
+
 ---
 
 ## How behavior is locked down

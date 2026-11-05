@@ -19,6 +19,11 @@ int main() {
         {nullptr, "KDE", false}, {"x11", nullptr, false},
     };
     for (auto& c : s) if (surroundingClampNeeded(c.type, c.desktop) != c.want) { fails++; printf("FAIL clamp needed: %s, %s\n", c.type ? c.type : "(unset)", c.desktop ? c.desktop : "(unset)"); }
+    struct { const char *type, *display; bool want; } w[] = {
+        {"wayland", nullptr, true}, {"x11", nullptr, false}, {"x11", "wayland-0", false},
+        {nullptr, "wayland-0", true}, {"", "wayland-0", true}, {nullptr, nullptr, false},
+    };
+    for (auto& c : w) if (isWaylandSession(c.type, c.display) != c.want) { fails++; printf("FAIL isWayland: %s, %s\n", c.type ? c.type : "(unset)", c.display ? c.display : "(unset)"); }
     printf(fails ? "surrounding delete: FAIL\n" : "surrounding delete: ok\n");
     return fails ? 1 : 0;
 }
