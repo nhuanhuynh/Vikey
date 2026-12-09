@@ -118,11 +118,12 @@ static void outText(const std::u32string& t) {
 // the key being handled: a restore re-sends the key itself, not the engine's stand-in for it (Home, End, Delete,
 // Page Up/Down are KEY_ESC to the engine: re-sending Escape left the cursor where it was)
 static guint _keyval = 0, _keyHw = 0, _keyState = 0;
+static constexpr guint kForwardedMods = IBUS_SHIFT_MASK | IBUS_LOCK_MASK | IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_META_MASK | IBUS_SUPER_MASK | IBUS_MOD4_MASK | IBUS_HYPER_MASK;
 static void outControlKey(Uint16 key, bool shift) {
     if (!_active) return;
     flushPre();
     guint ks = _keyval ? _keyval : keysymOf(key), hw = _keyval ? _keyHw : 0; if (!ks) return;
-    guint st = _keyval ? _keyState & (IBUS_SHIFT_MASK | IBUS_LOCK_MASK | IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK) : (shift ? IBUS_SHIFT_MASK : 0);   // the key's own modifiers: Ctrl+Enter stays Ctrl+Enter
+    guint st = _keyval ? _keyState & kForwardedMods : (shift ? IBUS_SHIFT_MASK : 0);   // the key's own modifiers: Ctrl+Enter stays Ctrl+Enter
     ibus_engine_forward_key_event(IBUS_ENGINE(_active), ks, hw, st); ibus_engine_forward_key_event(IBUS_ENGINE(_active), ks, hw, st | IBUS_RELEASE_MASK);
 }
 // The switch sound (Tony picked "sparkle"): two tiny notes, rising into Vietnamese, falling into English. The same
@@ -232,7 +233,8 @@ static void launchSettings(const char* arg, const char* arg2) {
 }
 
 // ---- IBusEngine overrides --------------------------------------------------------------------------
-static unsigned flagsOf(guint state) { unsigned f = 0; if (state & IBUS_SHIFT_MASK) f |= core::F_SHIFT; if (state & IBUS_CONTROL_MASK) f |= core::F_CONTROL; if (state & IBUS_MOD1_MASK) f |= core::F_ALT; if (state & IBUS_SUPER_MASK) f |= core::F_WIN; if (state & IBUS_LOCK_MASK) f |= core::F_CAPS; return f; }
+// Clutter/Wayland sends Super as MOD4_MASK (0x40) rather than virtual SUPER_MASK (0x4000000); missing MOD4_MASK treated Super+Space as plain Space and swallowed GNOME's switch shortcut.
+static unsigned flagsOf(guint state) { unsigned f = 0; if (state & IBUS_SHIFT_MASK) f |= core::F_SHIFT; if (state & IBUS_CONTROL_MASK) f |= core::F_CONTROL; if (state & (IBUS_MOD1_MASK | IBUS_META_MASK)) f |= core::F_ALT; if (state & (IBUS_SUPER_MASK | IBUS_MOD4_MASK | IBUS_HYPER_MASK)) f |= core::F_WIN; if (state & IBUS_LOCK_MASK) f |= core::F_CAPS; return f; }
 static gboolean vikey_process_key_event(IBusEngine* engine, guint keyval, guint keycode, guint state) {
     VikeyEngine* e = (VikeyEngine*)engine; _active = e;
     bool release = state & IBUS_RELEASE_MASK;
